@@ -3698,27 +3698,73 @@ function buildSimpleConicGradient(slices){
   return `conic-gradient(${stops.join(', ')})`;
 }
 
+function csvCell(v){ return `"${String(v==null?'':v).replace(/"/g,'""')}"`; }
+function csvRows(rows){ return rows.map(r => r.map(csvCell).join(',')).join('\r\n'); }
+function downloadFile(name, text){
+  const blob = new Blob(['\uFEFF' + text], {type:'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// Full export: every charge, every payment, bills and budgets, plus a reconcile
+// summary, so a snapshot of the whole app can be pulled for troubleshooting.
 function exportCSV(){
   const n1 = state.names.p1, n2 = state.names.p2;
-  const rows = [["Date","Description","Category","Card","Paid By","Total Amount",`${n1} Share`,`${n2} Share`,"Work Reimbursed"]];
+  const today = new Date().toISOString().slice(0,10);
+
+  // --- 1. Expenses (full detail) ---
+  const expRows = [["Date","Description","Category","Card","Paid By","Total Amount",`${n1} Share`,`${n2} Share`,"Split P1","Is Return","Is Work","Work Reimbursed","Payer Model","ID"]];
   [...state.expenses].sort((a,b)=>a.date.localeCompare(b.date)).forEach(e=>{
     const payer = e.paidBy==='joint' ? 'Joint account' : e.paidBy===1 ? n1 : n2;
     const p1Amt = e.amount * e.splitP1;
     const p2Amt = e.amount * (1 - e.splitP1);
     const reimb = e.category === 'Work' ? (e.reimbursed ? 'Reimbursed' : 'Pending') : '';
-    rows.push([e.date, e.desc, e.category, e.card||'', payer, e.amount.toFixed(2), p1Amt.toFixed(2), p2Amt.toFixed(2), reimb]);
+    expRows.push([e.date, e.desc, e.category, e.card||'', payer, e.amount.toFixed(2),
+      p1Amt.toFixed(2), p2Amt.toFixed(2), (e.splitP1!=null?e.splitP1:''),
+      e.isReturn?'yes':'', (e.category==='Work'||e.isWork)?'yes':'', reimb,
+      e.payerModel||'', e.id||'']);
   });
-  const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\r\n');
-  const blob = new Blob(['\uFEFF' + csv], {type:'text/csv;charset=utf-8;'});
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `household-ledger-${selectedMonth}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-  toast('CSV downloaded');
+
+  // --- 2. Amex payments ---
+  const payRows = [["Date","Paid By","Amount","Note","ID"]];
+  [...(state.amexPayments||[])].sort((a,b)=>a.date.localeCompare(b.date)).forEach(p=>{
+    const payer = p.paidBy==='joint' ? 'Joint account' : p.paidBy===2 ? n2 : n1;
+    payRows.push([p.date, payer, Number(p.amount).toFixed(2), p.note||'', p.id||'']);
+  });
+
+  // --- 3. Bills ---
+  const billRows = [["Bill","Month","Amount"]];
+  (state.bills||[]).forEach(b=>{
+    const amts = b.amounts||{};
+    const months = Object.keys(amts).sort();
+    if(months.length===0) billRows.push([b.name,'','']);
+    months.forEach(m=> billRows.push([b.name, m, Number(amts[m]).toFixed(2)]));
+  });
+
+  // --- 4. Reconcile summary ---
+  const chargeTot = (typeof amexChargesTotal==='function') ? amexChargesTotal() : 0;
+  const payTot = (typeof amexPaymentsTotal==='function') ? amexPaymentsTotal() : 0;
+  const sumRows = [["Metric","Value"]];
+  sumRows.push(["Export date", today]);
+  sumRows.push(["Amex total charges (net returns)", chargeTot.toFixed(2)]);
+  sumRows.push(["Amex total payments logged", payTot.toFixed(2)]);
+  sumRows.push(["Amex standing balance (charges - payments)", (chargeTot-payTot).toFixed(2)]);
+  sumRows.push(["Expense count", state.expenses.length]);
+  sumRows.push(["Payment count", (state.amexPayments||[]).length]);
+
+  // --- Combine into one CSV with section headers ---
+  const text = [
+    "=== SUMMARY ===", csvRows(sumRows), "",
+    "=== EXPENSES ===", csvRows(expRows), "",
+    "=== AMEX PAYMENTS ===", csvRows(payRows), "",
+    "=== BILLS ===", csvRows(billRows)
+  ].join('\r\n');
+
+  downloadFile(`DG-ledger-FULL-${today}.csv`, text);
+  toast('Full data exported (charges + payments + bills)');
 }
 
 // ---------- Swipe navigation between tabs ----------
