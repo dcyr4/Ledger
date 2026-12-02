@@ -3818,6 +3818,30 @@ document.getElementById('signOutBtn').onclick = ()=>{
 document.getElementById('menuBtn').onclick = openDrawer;
 document.getElementById('drawerScrim').onclick = closeDrawer;
 
+// ---- Swipe to open/close the menu ----
+(function(){
+  let sx = 0, sy = 0, tracking = false;
+  const EDGE = 28;      // start within this many px of the right edge
+  const THRESH = 55;    // min horizontal travel to trigger
+  document.addEventListener('touchstart', function(e){
+    const t = e.touches[0];
+    sx = t.clientX; sy = t.clientY;
+    const open = document.getElementById('tabNav').classList.contains('open');
+    // track if swiping to open (from right edge) or swiping while drawer is open
+    tracking = open || sx >= window.innerWidth - EDGE;
+  }, {passive:true});
+  document.addEventListener('touchend', function(e){
+    if(!tracking) return;
+    tracking = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - sx, dy = t.clientY - sy;
+    if(Math.abs(dx) < THRESH || Math.abs(dy) > Math.abs(dx)) return; // mostly horizontal only
+    const open = document.getElementById('tabNav').classList.contains('open');
+    if(dx < 0 && !open) openDrawer();   // swipe left from right edge -> open
+    if(dx > 0 && open) closeDrawer();   // swipe right while open -> close
+  }, {passive:true});
+})();
+
 // ---- Light / dark theme ----
 const THEME_KEY = 'dgledger_theme';
 function applyTheme(theme){
