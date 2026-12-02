@@ -663,6 +663,20 @@ let amexHistoryView = 'charges'; // 'charges' | 'payments' — which list is sho
 // statement close-month ("YYYY-MM"). Lets the app flag when logged charges don't match.
 function getStmtChecks(){ try{ return JSON.parse(localStorage.getItem('dgledger_stmt_checks')||'{}'); }catch(e){ return {}; } }
 function setStmtCheck(key, val){ const c=getStmtChecks(); if(val==null||val==='') delete c[key]; else c[key]=val; try{ localStorage.setItem('dgledger_stmt_checks', JSON.stringify(c)); }catch(e){} }
+// The real "Balance due" from Amex for a closed statement, entered once when it closes.
+// Keyed by statement close-month. When set, "Due now" uses this exact figure instead of
+// reconstructing it from months of payments, so it can never drift from Amex again.
+function getStmtDue(){ try{ return JSON.parse(localStorage.getItem('dgledger_stmt_due')||'{}'); }catch(e){ return {}; } }
+function setStmtDue(key, val){ const c=getStmtDue(); if(val==null||val==='') delete c[key]; else c[key]=val; try{ localStorage.setItem('dgledger_stmt_due', JSON.stringify(c)); }catch(e){} }
+// Sum of all entered real balances for statements that are still closed-and-owing.
+function realDueNow(){
+  const dues = getStmtDue();
+  let sum = 0; let any = false;
+  amexStatements().filter(s => isStatementClosed(s.key)).forEach(s=>{
+    if(dues[s.key] != null){ sum += parseFloat(dues[s.key]) || 0; any = true; }
+  });
+  return any ? sum : null;
+}
 let paycheckSplitP1 = 50; // % of the monthly budget person 1 covers (paycheck planner)
 let budgetEditMode = false; // true when re-opening the setup form for an already-saved month
 let budgetSetupStep = 1; // wizard progress: 1=income, 2=paycheck, 3=fixed, 4=allocate
@@ -2728,27 +2742,31 @@ function amexStatements(){
     });
   return Object.values(groups).sort((a,b)=> b.key.localeCompare(a.key)); // newest first
 }
-// Total charged across all CLOSED statements minus total payments = what's actually due now.
-// Payments auto-apply to oldest closed statement first.
-function closedStatementsBalance(){
-  const closedTotal = amexStatements()
-    .filter(s => isStatementClosed(s.key))
-    .reduce((sum, s)=> sum + s.total, 0);
-  return closedTotal - amexPaymentsTotal();
-}
-// Given the pool of payments, how much has been applied to a given statement
-// (oldest closed statements get paid first).
+// How payments spread across statements, oldest first. Each statement can only
+// absorb up to its own total; anything left over flows to the next (newer) one,
+// including the current open statement. This mirrors how Amex actually applies
+// payments: pay off the oldest balance first, the rest sits against newer charges.
 function statementPaymentsApplied(){
   let pool = amexPaymentsTotal();
   const applied = {};
-  // oldest closed first
-  const closed = amexStatements().filter(s => isStatementClosed(s.key)).sort((a,b)=> a.key.localeCompare(b.key));
-  closed.forEach(s=>{
-    const pay = Math.min(pool, s.total);
+  // ALL statements oldest-first (not just closed) so excess carries into the open one
+  const all = amexStatements().slice().sort((a,b)=> a.key.localeCompare(b.key));
+  all.forEach(s=>{
+    const pay = Math.min(pool, Math.max(0, s.total));
     applied[s.key] = pay;
     pool -= pay;
   });
   return applied;
+}
+// Due now = the unpaid remainder of CLOSED statements only. Because payments are
+// applied oldest-first and capped at each statement's total, any payment beyond
+// the closed balance has already flowed to the open statement and does NOT keep
+// shrinking "Due now" below what you still owe on closed statements.
+function closedStatementsBalance(){
+  const applied = statementPaymentsApplied();
+  return amexStatements()
+    .filter(s => isStatementClosed(s.key))
+    .reduce((sum, s)=> sum + Math.max(0, s.total - (applied[s.key]||0)), 0);
 }
 
 function renderAmexTab(){
@@ -2802,7 +2820,10 @@ function renderAmexTab(){
   const allStatements = amexStatements();
   const applied = statementPaymentsApplied();
   const curKey = currentStatementKey();
-  const closedDue = closedStatementsBalance(); // closed charges minus all payments
+  const computedDue = closedStatementsBalance(); // closed charges minus payments applied to them
+  const realDue = realDueNow();                   // what you entered from Amex, if any
+  const closedDue = realDue != null ? realDue : computedDue;
+  const usingReal = realDue != null;
   const currentStmt = allStatements.find(s => s.key === curKey);
   const currentTotal = currentStmt ? currentStmt.total : 0;
   // The most recent CLOSED statement — the one you'd typically be paying now
@@ -2836,13 +2857,19 @@ function renderAmexTab(){
       <div style="display:flex;justify-content:space-between;align-items:flex-start;">
         <div>
           <div style="font-size:15px;color:var(--text);font-weight:600;">Due now</div>
-          <div class="entry-meta" style="margin-top:2px;">${latestClosed ? 'Closed statements not yet paid off' : 'Nothing has closed yet'}</div>
+          <div class="entry-meta" style="margin-top:2px;">${usingReal ? 'From your Amex statement' : (latestClosed ? 'Closed statements not yet paid off' : 'Nothing has closed yet')}</div>
         </div>
         <div style="font-family:'JetBrains Mono',monospace;font-weight:700;font-size:24px;color:${closedDue <= 0.005 ? 'var(--accent-2)' : 'var(--red-owe)'};">$${fmt(Math.max(0, closedDue))}</div>
       </div>
       ${latestClosed ? `
         <div class="entry-meta" style="margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);">
-          Latest closed statement <span style="color:var(--text);">${statementLabel(latestClosed.key)}</span> — $${fmt(latestClosed.total)} total, $${fmt(applied[latestClosed.key]||0)} paid
+          Latest closed statement <span style="color:var(--text);">${statementLabel(latestClosed.key)}</span> — $${fmt(latestClosed.total)} total
+        </div>
+      ` : ''}
+      ${latestClosed ? `
+        <div class="due-setting" style="margin-top:10px;">
+          <span class="entry-meta">${usingReal ? 'Matches the Balance due you entered' : 'Enter the Amex Balance due to lock this exact'}</span>
+          <button class="due-edit-btn" id="stmtDueBtn" data-stmt-key="${latestClosed.key}">${usingReal ? 'Update' : 'Enter balance due'}</button>
         </div>
       ` : ''}
       ${dueBannerHtml}
@@ -2983,6 +3010,21 @@ function renderAmexTab(){
   `;
 
   document.getElementById('amexPrevMonth').onclick = ()=>{ amexMonth = shiftMonth(amexMonth, -1); render(); };
+  const stmtDueBtn = document.getElementById('stmtDueBtn');
+  if(stmtDueBtn){
+    stmtDueBtn.onclick = ()=>{
+      const key = stmtDueBtn.dataset.stmtKey;
+      const cur = getStmtDue()[key];
+      const input = prompt('Open your Amex app, find this closed statement, and type its "Balance due" exactly.\n\nThis locks "Due now" to the real Amex number so it never drifts. Leave blank and OK to clear it.', cur != null ? cur : '');
+      if(input === null) return;
+      if(input.trim() === ''){ setStmtDue(key, null); toast('Cleared — back to estimate'); render(); return; }
+      const v = parseFloat(input.replace(/[^0-9.]/g,''));
+      if(isNaN(v) || v < 0){ toast('Enter a dollar amount'); return; }
+      setStmtDue(key, v);
+      toast('Due now locked to your Amex balance');
+      render();
+    };
+  }
   const dueEditBtn = document.getElementById('dueEditBtn');
   if(dueEditBtn){
     dueEditBtn.onclick = ()=>{
