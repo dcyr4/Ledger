@@ -495,7 +495,6 @@
       <div class="current-tab" id="currentTabLabel"></div>
     </div>
     <div class="header-actions">
-      <button class="refresh-btn" id="themeBtn" title="Toggle light/dark">☾</button>
       <button class="refresh-btn" id="signOutBtn" title="Sign out" style="display:none;">⏻</button>
       <button class="refresh-btn" id="refreshBtn" title="Refresh">⟳</button>
       <button class="refresh-btn menu-btn" id="menuBtn" title="Menu" aria-label="Open menu">
@@ -890,7 +889,16 @@ function renderTabNav(){
         ${on?'<span class="drawer-dot"></span>':''}
       </button>`;
     }).join('')}
+    <button class="drawer-item" id="drawerThemeBtn">
+      <span class="drawer-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg></span>
+      <span class="drawer-text"><span class="drawer-name" id="drawerThemeName">Dark mode</span><span class="drawer-desc">Switch the app theme</span></span>
+    </button>
   `;
+  const dtb = document.getElementById('drawerThemeBtn');
+  if(dtb) dtb.onclick = toggleTheme;
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  const dtn = document.getElementById('drawerThemeName');
+  if(dtn) dtn.textContent = isLight ? 'Dark mode' : 'Light mode';
   document.querySelectorAll('[data-tab]').forEach(btn=>{
     btn.onclick = ()=>{
       const target = btn.dataset.tab;
@@ -3845,26 +3853,26 @@ document.getElementById('drawerScrim').onclick = closeDrawer;
 // ---- Light / dark theme ----
 const THEME_KEY = 'dgledger_theme';
 function applyTheme(theme){
-  const btn = document.getElementById('themeBtn');
   if(theme === 'light'){
     document.documentElement.setAttribute('data-theme', 'light');
-    if(btn){ btn.textContent = '☀'; btn.title = 'Switch to dark mode'; }
   } else {
     document.documentElement.removeAttribute('data-theme');
-    if(btn){ btn.textContent = '☾'; btn.title = 'Switch to light mode'; }
   }
+  // Update the drawer row label to the action it will perform next
+  const name = document.getElementById('drawerThemeName');
+  if(name) name.textContent = theme === 'light' ? 'Dark mode' : 'Light mode';
 }
 function initTheme(){
   let saved = 'dark';
   try{ saved = localStorage.getItem(THEME_KEY) || 'dark'; }catch(e){}
   applyTheme(saved);
 }
-document.getElementById('themeBtn').onclick = ()=>{
+function toggleTheme(){
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
   const next = isLight ? 'dark' : 'light';
   applyTheme(next);
   try{ localStorage.setItem(THEME_KEY, next); }catch(e){}
-};
+}
 initTheme();
 
 restoreSession(); // bring back an existing session before we render anything
