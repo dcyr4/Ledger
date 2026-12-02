@@ -228,7 +228,9 @@
   .add-btn:active{transform:scale(0.98);}
 
   /* ===== Chips / toggles ===== */
-  .chip-group,.split-toggle{display:flex;gap:8px;flex-wrap:wrap;}
+  .chip-group{display:flex;gap:8px;flex-wrap:wrap;}
+  .split-toggle{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+  .split-toggle .chip{text-align:center;padding:12px 8px;}
   .chip{
     font-family:'Inter',sans-serif;font-size:14px;font-weight:600;
     padding:10px 16px;border-radius:99px;border:1.5px solid var(--border-strong);
@@ -238,8 +240,8 @@
   .chip:active{transform:scale(0.95);}
   .chip.active{background:var(--accent-1);border-color:var(--accent-1);color:#16140B;}
   .chip-advanced{opacity:0.8;}
-  .card-chips{gap:7px;}
-  .card-chips .chip{flex:1 1 auto;text-align:center;padding:10px 10px;}
+  .card-chips{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+  .card-chips .chip{text-align:center;padding:12px 8px;}
   .preset-chip{font-size:13px;padding:8px 13px;display:inline-flex;align-items:center;gap:7px;}
   .preset-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;}
 
@@ -1012,7 +1014,6 @@ function renderLedgerTab(){
         <button class="paidby-btn ${draft.paidBy==='joint'?'active-joint':''}" data-paidby="joint">Joint</button>
         <button class="paidby-btn ${draft.paidBy===2?'active-2':''}" data-paidby="2">${n2}</button>
       </div>
-      ${draft.paidBy==='joint' ? '<div class="field-note">A joint-account purchase (bills, shared house costs). Counts 100% to Joint, no splitting.</div>' : '<div class="field-note">A personal purchase. Choose below whether it is shared or just one of you.</div>'}
 
       <label>Card used</label>
       <div class="chip-group card-chips">
@@ -1026,7 +1027,6 @@ function renderLedgerTab(){
 
       <label>Date</label>
       <input type="date" id="dateInput" value="${draft.date}" max="${new Date().toISOString().slice(0,10)}">
-      <div class="field-note">Defaults to today — change it if you're logging a past purchase.</div>
 
       ${draft.paidBy !== 'joint' ? `
       <label>Whose spending is this?</label>
@@ -1035,8 +1035,7 @@ function renderLedgerTab(){
         <button class="chip" style="${draft.split==='100/0'?'background:var(--derek);border-color:transparent;color:#fff;font-weight:600;':''}" data-split="100/0">Just ${n1}</button>
         <button class="chip" style="${draft.split==='0/100'?'background:var(--gillian);border-color:transparent;color:#fff;font-weight:600;':''}" data-split="0/100">Just ${n2}</button>
         <button class="chip chip-advanced" style="${(draft.split==='custom'||draft.split==='exact')?'background:#5FA88F;border-color:transparent;color:#08201a;font-weight:600;':''}" data-split="custom">Custom…</button>
-      </div>
-      <div class="field-note">${draft.split==='50/50'?'Split evenly between you two.':draft.split==='100/0'?n1+"'s spending — all theirs.":draft.split==='0/100'?n2+"'s spending — all theirs.":'Set a custom split below.'}</div>` : ''}
+      </div>` : ''}
       ${draft.paidBy !== 'joint' && (draft.split==='custom'||draft.split==='exact') ? `
       <div class="split-toggle" style="margin-top:10px;">
         <button class="chip" style="${draft.split==='custom'?'background:#5FA88F;border-color:transparent;color:#08201a;font-weight:600;':''}" data-split="custom">By %</button>
@@ -1269,7 +1268,7 @@ function renderEntryEditForm(){
         <button class="chip" style="${editDraft.split==='0/100'?'background:var(--gillian);border-color:transparent;color:#fff;font-weight:600;':''}" data-edit-split="0/100">All ${n2}</button>
         <button class="chip" style="${editDraft.split==='custom'?'background:#5FA88F;border-color:transparent;color:#08201a;font-weight:600;':''}" data-edit-split="custom">Custom %</button>
         <button class="chip" style="${editDraft.split==='exact'?'background:#B58BD0;border-color:transparent;color:#1a0f24;font-weight:600;':''}" data-edit-split="exact">Exact $</button>
-      </div>` : '<div class="field-note">Paid from the joint account — shared, nobody owes.</div>'}
+      </div>` : ''}
       ${editDraft.paidBy !== 'joint' && editDraft.split==='custom' ? `
         <div style="margin-top:14px;">
           <div style="display:flex;justify-content:space-between;margin-bottom:6px;font-family:'JetBrains Mono',monospace;font-size:12px;">
