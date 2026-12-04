@@ -827,18 +827,21 @@ async function loadState(){
   // First run: seed the common recurring bills so there's something to fill in
   if(!dbConnectionFailed && (!state.bills || state.bills.length === 0)){
     state.bills = [
-      { name:'Rent',    account:'Wealthsimple' },
+      { name:'Rent',    account:'Wealthsimple', fixed:2930 },
       { name:'Hydro',   account:'Wealthsimple' },
       { name:'Water',   account:'Wealthsimple' },
       { name:'Gas',     account:'Wealthsimple' },
       { name:'Rogers',  account:'Mastercard' },
-    ].map((b,i)=>({ id:'bill_'+Date.now()+'_'+i, name:b.name, account:b.account, amounts:{}, paid:{} }));
+    ].map((b,i)=>({ id:'bill_'+Date.now()+'_'+i, name:b.name, account:b.account, fixed:(b.fixed!=null?b.fixed:null), amounts:{}, paid:{} }));
   }
   // Backfill: any existing bill without an account defaults to Wealthsimple,
   // and gets a paid-tracking map. (One-time, harmless to run every load.)
   if(state.bills) state.bills.forEach(b=>{
     if(!b.account) b.account = 'Wealthsimple';
     if(!b.paid) b.paid = {};
+    if(b.fixed === undefined) b.fixed = null;
+    // Rent is a known fixed cost ($2,930/mo). Set it once if it hasn't been.
+    if(b.name && b.name.toLowerCase() === 'rent' && b.fixed == null) b.fixed = 2930;
   });
   if(dbConnectionFailed){
     toast('Could not reach the database — check your connection or open the browser console for details', 'warn', 6000);
@@ -3199,7 +3202,11 @@ function ensureHomeBudgetDraft(){
     const saved = state.homeBudgets[billsMonth];
     const planned = {};
     budgetBillNames().forEach(name=>{
-      if(saved && saved.planned && saved.planned[name] != null){
+      const bill = state.bills.find(b => b.name.toLowerCase()===name.toLowerCase());
+      if(bill && bill.fixed != null){
+        // Fixed-cost bill (e.g. Rent): always its set amount, not editable here
+        planned[name] = String(bill.fixed);
+      } else if(saved && saved.planned && saved.planned[name] != null){
         planned[name] = String(saved.planned[name]);
       } else {
         // default to the bill's average (rounded) if there's history, else blank
@@ -3227,6 +3234,19 @@ function renderHomeBudget(subtabsHtml){
     const color = ACCOUNT_COLORS[(bill && bill.account)||'Wealthsimple'] || '#8A857C';
     const avg = billAverageByName(name);
     const val = homeBudgetDraft.planned[name] || '';
+    const isFixed = bill && bill.fixed != null;
+    if(isFixed){
+      // Fixed cost (Rent): shown as a locked amount, not editable in the budget
+      return `
+        <div style="margin-top:16px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--text);font-weight:500;"><span class="data-cat-dot" style="background:${color};"></span>${name} <span style="font-size:11px;color:var(--muted);font-weight:600;border:1px solid var(--border-strong);border-radius:5px;padding:1px 6px;">FIXED</span></span>
+            <span style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;color:var(--text);">$${fmt(bill.fixed)}</span>
+          </div>
+          <div class="entry-meta" style="margin-top:4px;text-align:right;">same every month</div>
+        </div>
+      `;
+    }
     return `
       <div style="margin-top:16px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -3363,8 +3383,18 @@ function billAverage(bill){
   if(!ms.length) return null;
   return ms.reduce((s,m)=> s + bill.amounts[m], 0) / ms.length;
 }
+// A bill's amount for a month: its fixed amount if it's a fixed-cost bill,
+// otherwise whatever was logged for that month (or undefined if nothing logged).
+function billMonthAmount(bill, month){
+  if(bill.fixed != null) return bill.fixed;
+  const v = (bill.amounts||{})[month];
+  return typeof v === 'number' ? v : undefined;
+}
 function billsMonthTotal(month){
-  return state.bills.reduce((s,b)=> s + (typeof (b.amounts||{})[month] === 'number' ? b.amounts[month] : 0), 0);
+  return state.bills.reduce((s,b)=>{
+    const a = billMonthAmount(b, month);
+    return s + (typeof a === 'number' ? a : 0);
+  }, 0);
 }
 // Average logged amount for a bill found by name (case-insensitive), for the
 // budget's reference figures. Returns null if that bill has no history yet.
@@ -3412,7 +3442,7 @@ function buildPaydaysCard(ym){
 // This month's total for one account
 function accountMonthTotal(account, month){
   return state.bills.filter(b => (b.account||'Wealthsimple') === account)
-    .reduce((s,b)=> s + (typeof (b.amounts||{})[month]==='number' ? b.amounts[month] : 0), 0);
+    .reduce((s,b)=>{ const a = billMonthAmount(b, month); return s + (typeof a==='number' ? a : 0); }, 0);
 }
 function billPaid(bill, month){ return !!(bill.paid && bill.paid[month]); }
 
@@ -3425,6 +3455,7 @@ function renderBillsTab(subtabsHtml){
   const accountsInUse = BILL_ACCOUNTS.filter(a => state.bills.some(b => (b.account||'Wealthsimple')===a));
 
   const oneBillCard = (bill)=>{
+    const isFixed = bill.fixed != null;
     const logged = (bill.amounts||{})[billsMonth];
     const hasVal = typeof logged === 'number';
     const draftVal = billDrafts[bill.id] !== undefined ? billDrafts[bill.id] : (hasVal ? String(logged) : '');
@@ -3434,7 +3465,7 @@ function renderBillsTab(subtabsHtml){
     const acctColor = ACCOUNT_COLORS[bill.account||'Wealthsimple'] || '#8A857C';
 
     let vsAvg = '';
-    if(hasVal && avg !== null && nLogged > 1){
+    if(!isFixed && hasVal && avg !== null && nLogged > 1){
       const diff = logged - avg;
       if(Math.abs(diff) >= 0.5){
         vsAvg = `<span class="bill-vs ${diff>0?'over':'under'}">${diff>0?'↑':'↓'} $${fmt0(Math.abs(diff))} vs avg</span>`;
@@ -3443,6 +3474,22 @@ function renderBillsTab(subtabsHtml){
       }
     }
 
+    // Fixed bills (Rent) show a locked amount and a FIXED tag — no typing needed.
+    const amountBlock = isFixed ? `
+        <div class="bill-input-row" style="justify-content:space-between;">
+          <span style="font-size:11px;color:var(--muted);font-weight:600;border:1px solid var(--border-strong);border-radius:5px;padding:2px 7px;">FIXED</span>
+          <span style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:18px;color:var(--text);">$${fmt(bill.fixed)}</span>
+        </div>
+        <div class="entry-meta" style="margin-top:6px;">Same every month. Tap Edit to change the fixed amount.</div>
+        <button class="settle-btn" data-bill-editfixed="${bill.id}" style="margin:10px 0 0;width:auto;padding:8px 16px;">Edit fixed amount</button>
+    ` : `
+        <div class="bill-input-row">
+          <span class="bill-dollar">$</span>
+          <input type="number" inputmode="decimal" step="0.01" class="bill-input" data-bill-id="${bill.id}" placeholder="0.00" value="${draftVal}">
+          <button class="bill-save-btn" data-bill-save="${bill.id}">${hasVal ? 'Update' : 'Save'}</button>
+        </div>
+        ${vsAvg}`;
+
     return `
       <div class="card bill-card" style="${isPaid?'opacity:0.72;':''}">
         <div class="bill-head">
@@ -3450,14 +3497,9 @@ function renderBillsTab(subtabsHtml){
             <button class="bill-check ${isPaid?'checked':''}" data-bill-paid="${bill.id}" title="${isPaid?'Mark unpaid':'Mark paid'}">${isPaid?'✓':''}</button>
             <div class="bill-name" style="${isPaid?'text-decoration:line-through;color:var(--muted);':''}">${bill.name}</div>
           </div>
-          ${avg !== null ? `<div class="bill-avg">avg $${fmt0(avg)}${nLogged>1?` · ${nLogged} mo`:''}</div>` : '<div class="bill-avg bill-avg-empty">no history</div>'}
+          ${!isFixed ? (avg !== null ? `<div class="bill-avg">avg $${fmt0(avg)}${nLogged>1?` · ${nLogged} mo`:''}</div>` : '<div class="bill-avg bill-avg-empty">no history</div>') : ''}
         </div>
-        <div class="bill-input-row">
-          <span class="bill-dollar">$</span>
-          <input type="number" inputmode="decimal" step="0.01" class="bill-input" data-bill-id="${bill.id}" placeholder="0.00" value="${draftVal}">
-          <button class="bill-save-btn" data-bill-save="${bill.id}">${hasVal ? 'Update' : 'Save'}</button>
-        </div>
-        ${vsAvg}
+        ${amountBlock}
         <div style="display:flex;align-items:center;gap:8px;margin-top:12px;">
           <span class="entry-meta">Account:</span>
           <select class="bill-account-select" data-bill-account="${bill.id}" style="width:auto;padding:6px 28px 6px 10px;font-size:13px;border:1px solid ${acctColor}55;">
@@ -3524,12 +3566,34 @@ function renderBillsTab(subtabsHtml){
   document.querySelectorAll('[data-bill-account]').forEach(sel=>{
     sel.onchange = e => setBillAccount(e.target.dataset.billAccount, e.target.value);
   });
+  document.querySelectorAll('[data-bill-editfixed]').forEach(btn=>{
+    btn.onclick = ()=> editBillFixed(btn.dataset.billEditfixed);
+  });
   document.querySelectorAll('[data-bill-remove]').forEach(btn=>{
     btn.onclick = ()=> removeBill(btn.dataset.billRemove);
   });
   document.getElementById('addBillBtn').onclick = addBill;
   const newBillInput = document.getElementById('newBillName');
   newBillInput.onkeydown = e => { if(e.key === 'Enter') addBill(); };
+}
+
+// Change a fixed bill's set amount (e.g. if rent changes). Entering blank turns
+// it back into a normal month-by-month bill.
+async function editBillFixed(billId){
+  const bill = state.bills.find(b=>b.id === billId);
+  if(!bill) return;
+  const input = prompt(`${bill.name} is a fixed cost. Enter the monthly amount (leave blank to make it a regular variable bill instead):`, bill.fixed != null ? String(bill.fixed) : '');
+  if(input === null) return;
+  if(input.trim() === ''){ bill.fixed = null; }
+  else {
+    const v = parseFloat(input.replace(/[$,]/g,''));
+    if(isNaN(v) || v < 0){ toast('Enter a valid amount'); return; }
+    bill.fixed = v;
+  }
+  const saved = await saveBills();
+  if(saved) toast(bill.fixed != null ? `${bill.name} fixed at $${fmt(bill.fixed)}` : `${bill.name} is now a variable bill`);
+  homeBudgetDraft = null; // so the budget picks up the new fixed amount
+  renderKeepScroll();
 }
 
 async function toggleBillPaid(billId){
