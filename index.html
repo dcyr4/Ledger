@@ -665,6 +665,11 @@ let amexHistoryView = 'charges'; // 'charges' | 'payments' — which list is sho
 // statement close-month ("YYYY-MM"). Lets the app flag when logged charges don't match.
 function getStmtChecks(){ try{ return JSON.parse(localStorage.getItem('dgledger_stmt_checks')||'{}'); }catch(e){ return {}; } }
 function setStmtCheck(key, val){ const c=getStmtChecks(); if(val==null||val==='') delete c[key]; else c[key]=val; try{ localStorage.setItem('dgledger_stmt_checks', JSON.stringify(c)); }catch(e){} }
+// Real "Balance Due" from the Amex app for a closed statement, keyed by close-month.
+// When set, the app trusts THIS as the amount owed on that statement instead of its
+// own date-based math — so "Due now" matches Amex exactly.
+function getStmtDues(){ try{ return JSON.parse(localStorage.getItem('dgledger_stmt_dues')||'{}'); }catch(e){ return {}; } }
+function setStmtDue(key, val){ const c=getStmtDues(); if(val==null||val==='') delete c[key]; else c[key]=val; try{ localStorage.setItem('dgledger_stmt_dues', JSON.stringify(c)); }catch(e){} }
 let paycheckSplitP1 = 50; // % of the monthly budget person 1 covers (paycheck planner)
 let budgetEditMode = false; // true when re-opening the setup form for an already-saved month
 let budgetSetupStep = 1; // wizard progress: 1=income, 2=paycheck, 3=fixed, 4=allocate
@@ -2752,9 +2757,15 @@ function statementPaymentsApplied(){
 // shrinking "Due now" below what you still owe on closed statements.
 function closedStatementsBalance(){
   const applied = statementPaymentsApplied();
+  const dues = getStmtDues();
   return amexStatements()
     .filter(s => isStatementClosed(s.key))
-    .reduce((sum, s)=> sum + Math.max(0, s.total - (applied[s.key]||0)), 0);
+    .reduce((sum, s)=>{
+      // If you've entered Amex's real Balance Due for this statement, trust it
+      // exactly. Otherwise fall back to the app's own charges-minus-payments math.
+      if(dues[s.key] != null) return sum + Math.max(0, parseFloat(dues[s.key]));
+      return sum + Math.max(0, s.total - (applied[s.key]||0));
+    }, 0);
 }
 
 function renderAmexTab(){
@@ -3024,19 +3035,32 @@ function renderAmexTab(){
   });
 }
 
-// Reconcile a statement period: enter the real Amex "Purchases" total and compare.
+// Reconcile a statement period against the real Amex statement. Two steps:
+//   1) the statement's total charges ("Plus Purchases") — checks nothing is missing
+//   2) Amex's "Balance Due" for it — this becomes the exact "Due now" the app shows
 function promptStmtCheck(key, label, logged){
   const existing = getStmtChecks()[key];
   const msg = `Verify "${label}" against your Amex statement.\n\nThis app has $${fmt(logged)} of charges logged for this period.\n\nEnter the "Plus Purchases" total from your actual Amex statement (leave blank to clear):`;
   const input = prompt(msg, existing != null ? existing : '');
   if(input === null) return;
-  if(input.trim() === ''){ setStmtCheck(key, null); render(); return; }
+  if(input.trim() === ''){ setStmtCheck(key, null); setStmtDue(key, null); render(); return; }
   const v = parseFloat(input.replace(/[$,]/g,''));
   if(isNaN(v) || v < 0){ toast('Enter a valid dollar amount'); return; }
   setStmtCheck(key, v);
   const diff = logged - v;
-  if(Math.abs(diff) < 0.01) toast('Matches your Amex exactly ✓', 'pos', 3000);
-  else toast(`Off by $${fmt(Math.abs(diff))} — ${diff<0?'some charges are missing':'there are extra charges'}`, 'warn', 4500);
+  if(Math.abs(diff) < 0.01) toast('Charges match your Amex exactly ✓', 'pos', 2500);
+  else toast(`Charges off by $${fmt(Math.abs(diff))} — ${diff<0?'some are missing':'there are extra'}`, 'warn', 3500);
+
+  // Step 2: the real Balance Due — makes "Due now" exact to Amex.
+  const existingDue = getStmtDues()[key];
+  const dueMsg = `Now enter the "Balance Due" your Amex app shows for this statement.\n\nThis is what Amex is actually asking you to pay on it (enter 0 if it's paid off). "Due now" will match this exactly. Leave blank to let the app calculate it itself.`;
+  const dueInput = prompt(dueMsg, existingDue != null ? existingDue : '');
+  if(dueInput === null){ render(); return; }
+  if(dueInput.trim() === ''){ setStmtDue(key, null); render(); return; }
+  const dv = parseFloat(dueInput.replace(/[$,]/g,''));
+  if(isNaN(dv) || dv < 0){ toast('Enter a valid balance due'); render(); return; }
+  setStmtDue(key, dv);
+  toast(dv < 0.005 ? 'Locked to Amex — paid off ✓' : `Due now locked to Amex: $${fmt(dv)}`, 'pos', 3000);
   render();
 }
 
