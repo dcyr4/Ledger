@@ -562,7 +562,8 @@ const ACCOUNT_COLORS = { "Wealthsimple":"#D467C4", "Mastercard":"#E0A63B", "Amex
 const CATEGORY_COLORS = {
   "Rent":"#E5383B","Hydro":"#1CA7EC","Gas":"#F75C1E","Water":"#00D5C4","Internet":"#7B61FF",
   "Groceries":"#4CB944","Dining":"#FF5DA2","Household":"#9B5E3C","Fuel":"#C2D91E",
-  "Amazon":"#FFC107","Social":"#B14AED","Savings":"#2EE6A6","Work":"#5C7C9E","Other":"#9AA0A8"
+  "Amazon":"#FFC107","Social":"#B14AED","Savings":"#2EE6A6","Work":"#5C7C9E","Other":"#9AA0A8",
+  "Shopping":"#FF8C42","Transportation":"#00B4D8"
 };
 const CARD_COLORS = { "Amex":"#8FB8D8","Visa":"#B0A0C8","Mastercard":"#E0A63B","Other":"#8A857C" };
 // Fixed identity colors: Derek, Gillian, and Joint each own one color used everywhere.
@@ -620,8 +621,10 @@ function splitLabelShort(e){
   if(e.splitP1 === 0) return n2;
   return 'Joint';
 }
-// Categories shown in the Ledger's dropdown (Work is logged on its own tab, not here)
-const LEDGER_CATS = CATS.filter(c => c !== 'Work');
+// Categories shown in the Ledger's dropdown. Old charges may carry retired
+// categories (Fuel, Rent, Other, etc.) and still display fine — these are just
+// the choices offered for NEW charges.
+const LEDGER_CATS = ["Groceries","Social","Shopping","Amazon","Household","Dining","Transportation"];
 // Fixed monthly bills — set as exact dollar amounts in the Budget tab, never trigger spending alerts
 const FIXED_CATS = ["Rent","Hydro","Gas","Water","Internet"];
 
@@ -836,13 +839,21 @@ async function loadState(){
   }
   // Backfill: any existing bill without an account defaults to Wealthsimple,
   // and gets a paid-tracking map. (One-time, harmless to run every load.)
+  let billsChanged = false;
   if(state.bills) state.bills.forEach(b=>{
-    if(!b.account) b.account = 'Wealthsimple';
-    if(!b.paid) b.paid = {};
-    if(b.fixed === undefined) b.fixed = null;
+    if(!b.account){ b.account = 'Wealthsimple'; billsChanged = true; }
+    if(!b.paid){ b.paid = {}; billsChanged = true; }
+    if(b.fixed === undefined){ b.fixed = null; billsChanged = true; }
     // Rent is a known fixed cost ($2,930/mo). Set it once if it hasn't been.
-    if(b.name && b.name.toLowerCase() === 'rent' && b.fixed == null) b.fixed = 2930;
+    if(b.name && b.name.toLowerCase() === 'rent' && b.fixed == null){ b.fixed = 2930; billsChanged = true; }
   });
+  // Make sure a Rent bill exists at all (fixed $2,930). Older databases never had one.
+  if(state.bills && !state.bills.some(b => b.name && b.name.toLowerCase() === 'rent')){
+    state.bills.unshift({ id:'bill_rent_'+Date.now(), name:'Rent', account:'Wealthsimple', fixed:2930, amounts:{}, paid:{} });
+    billsChanged = true;
+  }
+  // Persist the backfill so other devices see it too.
+  if(billsChanged && !dbConnectionFailed){ try{ await saveBills(); }catch(e){} }
   if(dbConnectionFailed){
     toast('Could not reach the database — check your connection or open the browser console for details', 'warn', 6000);
   }
@@ -1328,7 +1339,7 @@ function renderEntryEditForm(){
       </div>
       <label>Category</label>
       <select id="editCategory">
-        ${LEDGER_CATS.map(c=>`<option ${editDraft.category===c?'selected':''}>${c}</option>`).join('')}
+        ${(LEDGER_CATS.includes(editDraft.category) ? LEDGER_CATS : [editDraft.category, ...LEDGER_CATS]).map(c=>`<option ${editDraft.category===c?'selected':''}>${c}</option>`).join('')}
       </select>
       <label>Card used</label>
       <div class="chip-group">
