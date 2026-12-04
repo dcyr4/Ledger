@@ -458,6 +458,10 @@
   .bill-history{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px;}
   .bill-hist-chip{font-size:12px;color:var(--text-2);background:var(--surface-2);border-radius:8px;padding:4px 9px;font-variant-numeric:tabular-nums;}
   .bill-hist-m{color:var(--muted);margin-right:3px;}
+  .bill-check{width:26px;height:26px;flex-shrink:0;border-radius:8px;border:2px solid var(--border-strong);background:transparent;color:#fff;font-size:15px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:background 0.15s,border-color 0.15s;}
+  .bill-check.checked{background:var(--pos);border-color:var(--pos);color:#06211A;}
+  .bill-check:active{transform:scale(0.9);}
+  .bill-account-select{background:var(--surface-2);border-radius:9px;color:var(--text);font-family:'Inter',sans-serif;font-weight:600;cursor:pointer;-webkit-appearance:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23817B91' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;}
   .bill-remove{margin-top:14px;background:none;border:none;color:var(--muted);font-size:12px;cursor:pointer;padding:2px 0;}
   .bill-remove:hover{color:var(--neg);}
   .bill-add-row{display:flex;gap:10px;}
@@ -551,6 +555,10 @@ const PRESETS = [
 
 const CATS = ["Rent","Hydro","Gas","Water","Internet","Groceries","Dining","Household","Fuel","Amazon","Social","Savings","Work","Other"];
 const CARDS = ["Amex","Visa","Mastercard","Other"];
+// Accounts that recurring bills come out of (Bills/Home tab). Wealthsimple pays
+// rent + most utilities; Rogers is on the Mastercard. Amex is here for anything else.
+const BILL_ACCOUNTS = ["Wealthsimple","Mastercard","Amex","Other"];
+const ACCOUNT_COLORS = { "Wealthsimple":"#D467C4", "Mastercard":"#E0A63B", "Amex":"#8FB8D8", "Other":"#8A857C" };
 const CATEGORY_COLORS = {
   "Rent":"#E5383B","Hydro":"#1CA7EC","Gas":"#F75C1E","Water":"#00D5C4","Internet":"#7B61FF",
   "Groceries":"#4CB944","Dining":"#FF5DA2","Household":"#9B5E3C","Fuel":"#C2D91E",
@@ -635,7 +643,9 @@ const ASSIGNABLE_CATS = FLEX_CATS.filter(c => c !== LEFTOVER_CAT);
 const BUDGET_ALERT_THRESHOLD = 50;
 
 // Tab order — drives both the nav bar and left/right swipe navigation
-const TAB_ORDER = ['ledger','amex','bills','budget','data','work'];
+const TAB_ORDER = ['ledger','amex','home','data','work'];
+// Which sub-tab of the Home tab is showing: 'bills' or 'budget'
+let homeView = 'bills';
 /* ========================= END EDITABLE CONFIG ========================= */
 
 let state = {
@@ -648,7 +658,10 @@ let state = {
   bills: [], // [{ id, name, amounts: { "YYYY-MM": number } }] — recurring bills tracked month to month
   stmtChecks: {}, // { "YYYY-MM": realPurchasesTotal } — verified charge totals from Amex statements
   stmtDues: {},   // { "YYYY-MM": realBalanceDue }   — verified Balance Due from Amex statements
+  homeBudgets: {},// { "YYYY-MM": { income:number, planned:{billName:amt} } } — simple rent+utilities+savings budget
 };
+// In-progress Home budget edits before saving: { month, income, planned:{name:str} }
+let homeBudgetDraft = null;
 let draft = { desc:"", amount:"", category:"Groceries", card:"Amex", paidBy:1, split:"50/50", customP1:50, exactP1:"", date:new Date().toISOString().slice(0,10), isReturn:false };
 let searchText = "";
 const HISTORY_PAGE = 8; // how many ledger entries to show before "View more"
@@ -661,7 +674,7 @@ let budgetDraft = null; // { month, income, fixed, allocations, locked }
 let editingExpenseId = null; // ledger entry currently being edited inline
 let editDraft = null; // { desc, amount, category, card, paidBy, split, customP1, exactP1 }
 let amexMonth = new Date().toISOString().slice(0,7); // month shown in the Amex tab's "this month" figure
-let amexPayerDraft = 'joint'; // who/what the current Amex payment is from: 'joint', 1, or 2
+let amexPayerDraft = 1; // who the current Amex payment is from: 1 or 2
 let amexHistoryView = 'charges'; // 'charges' | 'payments' — which list is shown in the Amex tab
 // Reconcile guard: the real "Plus Purchases" figure from each Amex statement, keyed by
 // statement close-month ("YYYY-MM"). Lets the app flag when logged charges don't match.
@@ -793,6 +806,10 @@ async function loadState(){
     const sd = await dbGet('stmtDues');
     if(sd) state.stmtDues = JSON.parse(sd);
   }catch(e){ console.error('Failed to load statement dues', e); dbConnectionFailed = true; }
+  try{
+    const hb = await dbGet('homeBudgets');
+    if(hb) state.homeBudgets = JSON.parse(hb);
+  }catch(e){ console.error('Failed to load home budgets', e); dbConnectionFailed = true; }
   // One-time migration: pull any verifications saved on THIS device (old localStorage)
   // into the shared database so they sync, then stop relying on localStorage.
   if(!dbConnectionFailed){
@@ -809,8 +826,20 @@ async function loadState(){
   }
   // First run: seed the common recurring bills so there's something to fill in
   if(!dbConnectionFailed && (!state.bills || state.bills.length === 0)){
-    state.bills = ['Internet','Hydro','Water','Gas','Insurance'].map((name,i)=>({ id:'bill_'+Date.now()+'_'+i, name, amounts:{} }));
+    state.bills = [
+      { name:'Rent',    account:'Wealthsimple' },
+      { name:'Hydro',   account:'Wealthsimple' },
+      { name:'Water',   account:'Wealthsimple' },
+      { name:'Gas',     account:'Wealthsimple' },
+      { name:'Rogers',  account:'Mastercard' },
+    ].map((b,i)=>({ id:'bill_'+Date.now()+'_'+i, name:b.name, account:b.account, amounts:{}, paid:{} }));
   }
+  // Backfill: any existing bill without an account defaults to Wealthsimple,
+  // and gets a paid-tracking map. (One-time, harmless to run every load.)
+  if(state.bills) state.bills.forEach(b=>{
+    if(!b.account) b.account = 'Wealthsimple';
+    if(!b.paid) b.paid = {};
+  });
   if(dbConnectionFailed){
     toast('Could not reach the database — check your connection or open the browser console for details', 'warn', 6000);
   }
@@ -840,6 +869,11 @@ async function savePersonalBudgets(){
 async function saveBills(){
   try{ await dbSet('bills', JSON.stringify(state.bills)); return true; }
   catch(e){ console.error('Failed to save bills', e); toast('Could not save — check the database connection', 'warn', 5000); return false; }
+}
+
+async function saveHomeBudgets(){
+  try{ await dbSet('homeBudgets', JSON.stringify(state.homeBudgets)); return true; }
+  catch(e){ console.error('Failed to save home budgets', e); toast('Could not save — check the database connection', 'warn', 5000); return false; }
 }
 
 // ---------- Session persistence ----------
@@ -916,8 +950,7 @@ function renderLogin(){
 const TAB_META = {
   ledger: { name:'Ledger', desc:'Log & history', icon:'<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H18a2 2 0 0 1 2 2v13a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2z"/><path d="M8 8h8M8 12h8M8 16h5"/>' },
   amex:   { name:'Amex', desc:'Balance & who paid', icon:'<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 10h18"/>' },
-  bills:  { name:'Bills', desc:'Monthly bill tracker', icon:'<path d="M6 2h9l3 3v17l-2.5-1.5L13 22l-2.5-1.5L8 22l-2-1.5V2z"/><path d="M9 7h6M9 11h6M9 15h4"/>' },
-  budget: { name:'Budget', desc:'Plan & track', icon:'<path d="M12 21a9 9 0 1 1 9-9"/><path d="M12 12V4M12 12l6 3"/>' },
+  home:   { name:'Home', desc:'Bills & budget', icon:'<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/>' },
   data:   { name:'Data', desc:'Spending insights', icon:'<path d="M5 20V10M12 20V4M19 20v-6"/>' },
   work:   { name:'Work', desc:'Reimbursables', icon:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>' }
 };
@@ -1058,10 +1091,9 @@ function renderLedgerTab(){
         </div>
       </div>
 
-      <label>Account it belongs to</label>
-      <div class="paidby-group paidby-3">
+      <label>Who paid</label>
+      <div class="paidby-group">
         <button class="paidby-btn ${draft.paidBy===1?'active-1':''}" data-paidby="1">${n1}</button>
-        <button class="paidby-btn ${draft.paidBy==='joint'?'active-joint':''}" data-paidby="joint">Joint</button>
         <button class="paidby-btn ${draft.paidBy===2?'active-2':''}" data-paidby="2">${n2}</button>
       </div>
 
@@ -1305,9 +1337,8 @@ function renderEntryEditForm(){
         }).join('')}
       </div>
       <label>Who paid</label>
-      <div class="paidby-group paidby-3">
+      <div class="paidby-group">
         <button class="paidby-btn ${editDraft.paidBy===1?'active-1':''}" data-edit-paidby="1">${n1}</button>
-        <button class="paidby-btn ${editDraft.paidBy==='joint'?'active-joint':''}" data-edit-paidby="joint">Joint</button>
         <button class="paidby-btn ${editDraft.paidBy===2?'active-2':''}" data-edit-paidby="2">${n2}</button>
       </div>
       ${editDraft.paidBy !== 'joint' ? `
@@ -1527,103 +1558,76 @@ function pieFontSize(text, baseSize){
   return baseSize - 7;
 }
 
-function renderDataTab(){
-  const total = jointMonthTotal(selectedMonth);
-  const breakdown = jointCategoryBreakdown(selectedMonth);
-  const cardTotals = jointCardBreakdown(selectedMonth);
-  const delta = monthOverMonthDelta(selectedMonth);
-  const n1 = state.names.p1, n2 = state.names.p2;
+// Each person's share of every Amex charge that month, totalled by category.
+// Returns [[category, amount], ...] sorted high to low. Uses the split, so a
+// 50/50 charge counts half to each; a "just Derek" charge counts fully to Derek.
+function personCategoryBreakdown(personNum, ym){
+  const totals = {};
+  monthExpenses(ym).filter(e => e.card === 'Amex' && e.category !== 'Work').forEach(e=>{
+    const share = chargeShare(e, personNum);
+    if(Math.abs(share) < 0.005) return;
+    totals[e.category] = (totals[e.category]||0) + share;
+  });
+  return Object.entries(totals).sort((a,b)=> b[1]-a[1]);
+}
+function personCategoryTotal(personNum, ym){
+  return personCategoryBreakdown(personNum, ym).reduce((s,[,amt])=> s+amt, 0);
+}
 
-  // ---- Three-way hero: Derek / Joint / Gillian side by side ----
-  const p1Spend = personMonthSpend(1, selectedMonth);
-  const p2Spend = personMonthSpend(2, selectedMonth);
-  const grandTotal = p1Spend + p2Spend;   // everyone's share of everything
-  const jointOnly = total;                 // joint (shared) spending
-  const heroTriple = `
+function renderDataTab(){
+  const n1 = state.names.p1, n2 = state.names.p2;
+  const p1Total = personCategoryTotal(1, selectedMonth);
+  const p2Total = personCategoryTotal(2, selectedMonth);
+  const grand = p1Total + p2Total;
+
+  // Hero: the two of you side by side, each a tappable total
+  const hero = `
     <div class="receipt" style="padding:24px 20px;">
-      <div class="balance-label" style="margin-bottom:16px;">Spending this month · $${fmt(grandTotal)}</div>
+      <div class="balance-label" style="margin-bottom:16px;">Spending this month · $${fmt(grand)}</div>
       <div class="triple-row">
-        <button class="triple-item triple-clickable" data-person-detail="1" style="border-color:rgba(59,110,224,0.3);">
-          <div class="triple-amt" style="color:var(--derek);">$${fmt(p1Spend)}</div>
+        <div class="triple-item" style="border-color:rgba(59,110,224,0.3);">
+          <div class="triple-amt" style="color:var(--derek);">$${fmt(p1Total)}</div>
           <div class="triple-label"><span class="data-cat-dot" style="background:var(--derek);"></span>${n1}</div>
-          <div class="triple-sub">${grandTotal>0?((p1Spend/grandTotal)*100).toFixed(0):0}%</div>
-        </button>
-        <button class="triple-item triple-clickable" data-joint-detail="1" style="border-color:rgba(224,166,59,0.32);">
-          <div class="triple-amt" style="color:var(--joint);">$${fmt(jointOnly)}</div>
-          <div class="triple-label"><span class="data-cat-dot" style="background:var(--joint);"></span>Joint</div>
-          <div class="triple-sub">shared</div>
-        </button>
-        <button class="triple-item triple-clickable" data-person-detail="2" style="border-color:rgba(212,103,196,0.3);">
-          <div class="triple-amt" style="color:var(--gillian);">$${fmt(p2Spend)}</div>
+          <div class="triple-sub">${grand>0?((p1Total/grand)*100).toFixed(0):0}%</div>
+        </div>
+        <div class="triple-item" style="border-color:rgba(212,103,196,0.3);">
+          <div class="triple-amt" style="color:var(--gillian);">$${fmt(p2Total)}</div>
           <div class="triple-label"><span class="data-cat-dot" style="background:var(--gillian);"></span>${n2}</div>
-          <div class="triple-sub">${grandTotal>0?((p2Spend/grandTotal)*100).toFixed(0):0}%</div>
-        </button>
+          <div class="triple-sub">${grand>0?((p2Total/grand)*100).toFixed(0):0}%</div>
+        </div>
       </div>
-      ${grandTotal>0?`<div class="triple-bar">
-        <div class="triple-bar-seg" style="width:${(p1Spend/grandTotal)*100}%;background:var(--derek);"></div>
-        <div class="triple-bar-seg" style="width:${(p2Spend/grandTotal)*100}%;background:var(--gillian);"></div>
+      ${grand>0?`<div class="triple-bar">
+        <div class="triple-bar-seg" style="width:${(p1Total/grand)*100}%;background:var(--derek);"></div>
+        <div class="triple-bar-seg" style="width:${(p2Total/grand)*100}%;background:var(--gillian);"></div>
       </div>`:''}
-      ${delta !== null ? `<div class="hero-delta ${delta>=0?'up':'down'}" style="text-align:center;margin-top:14px;">Joint ${delta >= 0 ? '↑' : '↓'} ${Math.abs(delta).toFixed(0)}% vs last month</div>` : ''}
     </div>
   `;
 
-  // ---- Joint category breakdown: tappable rows with inline bars ----
-  const catRowsHtml = breakdown.length ? breakdown.map(([cat, amt])=>{
-    const pct = (amt/total)*100;
-    const color = CATEGORY_COLORS[cat]||'#8A857C';
+  // One card per person: their categories with inline bars
+  const buildPersonCard = (personNum, color, name)=>{
+    const breakdown = personCategoryBreakdown(personNum, selectedMonth);
+    const pTotal = personCategoryTotal(personNum, selectedMonth);
+    const rows = breakdown.length ? breakdown.map(([cat, amt])=>{
+      const pct = pTotal>0 ? (amt/pTotal)*100 : 0;
+      const catColor = CATEGORY_COLORS[cat]||'#8A857C';
+      return `
+        <button class="data-cat-row" data-pcat-detail="${personNum}|${cat}">
+          <div class="data-cat-top">
+            <span class="data-cat-name"><span class="data-cat-dot" style="background:${catColor};"></span>${cat}</span>
+            <span class="data-cat-amt">$${fmt(amt)} <span class="data-cat-chev">›</span></span>
+          </div>
+          <div class="data-cat-track"><div class="data-cat-fill" style="width:${pct}%;background:${catColor};"></div></div>
+        </button>`;
+    }).join('') : `<div class="empty">No spending this month.</div>`;
     return `
-      <button class="data-cat-row" data-cat-detail="${cat}">
-        <div class="data-cat-top">
-          <span class="data-cat-name"><span class="data-cat-dot" style="background:${color};"></span>${cat}</span>
-          <span class="data-cat-amt">$${fmt(amt)} <span class="data-cat-chev">›</span></span>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+          <h2 style="margin:0;"><span class="data-cat-dot" style="background:${color};margin-right:8px;"></span>${name}</h2>
+          <span style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:18px;color:${color};">$${fmt(pTotal)}</span>
         </div>
-        <div class="data-cat-track"><div class="data-cat-fill" style="width:${pct}%;background:${color};"></div></div>
-      </button>
-    `;
-  }).join('') : '';
-  const categoryCardHtml = breakdown.length ? `
-    <div class="card">
-      <h2>Joint spending by category</h2>
-      <div class="entry-meta" style="margin-bottom:16px;">$${fmt(jointOnly)} shared this month. Tap a category for detail.</div>
-      ${catRowsHtml}
-    </div>
-  ` : '';
-
-  // ---- Personal spending (each person's own purchases) as compact tappable summaries ----
-  const buildPersonalCard = (personNum, color)=>{
-    const name = personNum === 1 ? n1 : n2;
-    const pTotal = personalMonthTotal(personNum, selectedMonth);
-    if(pTotal <= 0.005) return '';
-    const pBreakdown = personalCategoryBreakdown(personNum, selectedMonth);
-    const top = pBreakdown.slice(0,3).map(([cat,amt])=>`${cat} $${fmt0(amt)}`).join(' · ');
-    const segs = pBreakdown.map(([cat,amt])=>`<div class="stackbar-seg" style="width:${(amt/pTotal)*100}%;background:${CATEGORY_COLORS[cat]||'#8A857C'};"></div>`).join('');
-    return `
-      <button class="card data-person-card" data-person-detail="${personNum}">
-        <div class="data-person-top">
-          <span class="data-person-name"><span class="data-cat-dot" style="background:${color};margin-right:8px;"></span>${name}'s personal</span>
-          <span class="data-person-amt">$${fmt(pTotal)} <span class="data-cat-chev">›</span></span>
-        </div>
-        <div class="stackbar" style="margin-top:12px;">${segs}</div>
-        <div class="entry-meta" style="margin-top:10px;">${top}</div>
-      </button>
-    `;
+        ${rows}
+      </div>`;
   };
-  const personalHtml = buildPersonalCard(1, personColor(1)) + buildPersonalCard(2, personColor(2));
-  const personalWrap = personalHtml ? `<div class="section-label">Personal spending</div>${personalHtml}` : '';
-
-  // ---- 6-month trend ----
-  const months = lastNMonths(6);
-  const monthTotals = months.map(m=>({m, total: jointMonthTotal(m)}));
-  const maxTotal = Math.max(...monthTotals.map(x=>x.total), 1);
-  const barsHtml = monthTotals.map(({m,total})=>{
-    const h = total>0 ? Math.max(6,(total/maxTotal)*100) : 2;
-    const isSel = m===selectedMonth;
-    return `<div class="bar-col" data-month="${m}">
-      <div class="bar-amt">${total>0?'$'+fmt0(total):''}</div>
-      <div class="bar-track"><div class="bar-fill ${isSel?'bar-sel':''}" style="height:${h}%;"></div></div>
-      <div class="bar-label ${isSel?'bar-label-sel':''}">${monthShortLabel(m)}</div>
-    </div>`;
-  }).join('');
 
   appEl.innerHTML = `
     <div class="budget-month-nav">
@@ -1633,34 +1637,53 @@ function renderDataTab(){
     </div>
     <div class="month-range" style="margin-bottom:16px;">${monthRangeLabel(selectedMonth)}</div>
 
-    ${heroTriple}
-    ${personalWrap}
-    ${categoryCardHtml}
-
-    <div class="card">
-      <h2>6-month trend</h2>
-      <div class="entry-meta" style="margin-bottom:16px;">Joint spending. Tap a bar to jump to that month.</div>
-      <div class="bar-chart">${barsHtml}</div>
-    </div>
+    ${hero}
+    <div class="section-label">Spending by category — each person's share</div>
+    ${buildPersonCard(1, 'var(--derek)', n1)}
+    ${buildPersonCard(2, 'var(--gillian)', n2)}
 
     <button class="settle-btn" id="exportBtn" style="width:100%;">Export all expenses as CSV</button>
   `;
 
   document.getElementById('prevMonth').onclick = ()=>{ selectedMonth = shiftMonth(selectedMonth, -1); render(); };
   document.getElementById('nextMonth').onclick = ()=>{ selectedMonth = shiftMonth(selectedMonth, 1); render(); };
-  document.querySelectorAll('.bar-col').forEach(col=>{
-    col.onclick = ()=>{ selectedMonth = col.dataset.month; render(); };
-  });
-  document.querySelectorAll('[data-cat-detail]').forEach(row=>{
-    row.onclick = ()=> openCategoryDetail(row.dataset.catDetail);
-  });
-  document.querySelectorAll('[data-joint-detail]').forEach(row=>{
-    row.onclick = ()=> openJointDetail();
-  });
-  document.querySelectorAll('[data-person-detail]').forEach(row=>{
-    row.onclick = ()=> openPersonalDetail(parseInt(row.dataset.personDetail));
+  document.querySelectorAll('[data-pcat-detail]').forEach(row=>{
+    row.onclick = ()=>{
+      const [pn, cat] = row.dataset.pcatDetail.split('|');
+      openPersonCategoryDetail(parseInt(pn), cat);
+    };
   });
   document.getElementById('exportBtn').onclick = exportCSV;
+}
+
+// Detail sheet: one person's charges in one category for the month, showing their share
+function openPersonCategoryDetail(personNum, cat){
+  const name = personNum === 1 ? state.names.p1 : state.names.p2;
+  const color = personNum === 1 ? 'var(--derek)' : 'var(--gillian)';
+  const items = monthExpenses(selectedMonth)
+    .filter(e => e.card === 'Amex' && e.category === cat && Math.abs(chargeShare(e, personNum)) > 0.005)
+    .sort((a,b)=> b.date.localeCompare(a.date));
+  const catTotal = items.reduce((s,e)=> s + chargeShare(e, personNum), 0);
+  const rows = items.map(e=>{
+    const share = chargeShare(e, personNum);
+    const shared = Math.abs(share - e.amount) > 0.005; // their share is less than the full charge
+    return `
+    <div class="detail-line">
+      <div>
+        <div class="detail-line-desc">${e.desc}</div>
+        <div class="detail-line-meta">${e.date}${shared?` · your share of $${fmt(e.amount)}`:''}</div>
+      </div>
+      <div class="detail-line-amt">$${fmt(share)}</div>
+    </div>`;
+  }).join('') || `<div class="empty">Nothing here.</div>`;
+  openSheet(`
+    <div class="sheet-head">
+      <div class="sheet-title"><span class="data-cat-dot" style="background:${color};"></span>${name} · ${cat}</div>
+      <div class="sheet-total" style="color:${color};">$${fmt(catTotal)}</div>
+    </div>
+    <div class="sheet-sub">${items.length} charge${items.length===1?'':'s'} in ${monthLabel(selectedMonth)}</div>
+    <div class="sheet-list">${rows}</div>
+  `);
 }
 
 // Detail sheet: every joint transaction in a category for the month
@@ -2590,18 +2613,18 @@ function amexChargesTotal(){
 // Because the three shares always add up to the charge, the three buckets always add
 // up to the Amex balance, and they match the statement. Editing one charge only moves
 // that charge's own amount between the shares — nothing jumps unpredictably.
+// Joint is retired. The breakdown is just Derek and Gillian now. This always
+// returns false so nothing routes to a Joint bucket. Old charges that were tagged
+// Joint are folded into a 50/50 split between the two of you (see chargeShare).
 function isJointCharge(e){
-  // A charge is Joint ONLY when you explicitly tag it Joint. Nothing is ever
-  // auto-assigned to Joint by category or split. Shared charges stay split
-  // between the two of you.
-  if(e.category === 'Work') return false;
-  return e.paidBy === 'joint';
+  return false;
 }
-// Dollar share of a charge for a given bucket: 1 (Derek), 2 (Gillian), or 'joint'.
+// Dollar share of a charge for a given bucket: 1 (Derek) or 2 (Gillian).
+// A legacy charge tagged paidBy:'joint' is treated as a plain 50/50 shared charge.
 function chargeShare(e, who){
-  if(isJointCharge(e)) return who === 'joint' ? e.amount : 0;
-  if(who === 'joint') return 0;
-  return who === 1 ? e.amount * e.splitP1 : e.amount * (1 - e.splitP1);
+  if(who === 'joint') return 0; // Joint bucket retired
+  const splitP1 = (e.paidBy === 'joint') ? 0.5 : e.splitP1;
+  return who === 1 ? e.amount * splitP1 : e.amount * (1 - splitP1);
 }
 function amexCharges(){
   return state.expenses.filter(e => !e.isSettlement && e.card === 'Amex');
@@ -2612,11 +2635,17 @@ function amexPersonCharges(personNum){
 function amexJointCharges(){
   return amexCharges().reduce((s,e)=> s + chargeShare(e, 'joint'), 0);
 }
+// A person's payments = payments they made directly, plus half of any legacy
+// 'joint' payment (Joint is retired, so joint payments split 50/50 like charges).
 function amexPersonPayments(personNum){
-  return state.amexPayments.filter(p => p.paidBy === personNum).reduce((s,p)=>s+p.amount, 0);
+  return state.amexPayments.reduce((s,p)=>{
+    if(p.paidBy === personNum) return s + p.amount;
+    if(p.paidBy === 'joint') return s + p.amount * 0.5;
+    return s;
+  }, 0);
 }
 function amexJointPayments(){
-  return state.amexPayments.filter(p => p.paidBy === 'joint').reduce((s,p)=>s+p.amount, 0);
+  return 0; // Joint bucket retired
 }
 // "owing" here = this bucket's share of charges minus payments tagged to it. You two
 // don't settle up with each other, so these are just a breakdown of the live balance:
@@ -2976,18 +3005,13 @@ function renderAmexTab(){
 
     <div class="card">
       <h2>Balance breakdown</h2>
-      <div class="entry-meta" style="margin-bottom:16px;">How the $${fmt(Math.abs(balance))} on the card splits by spender, minus payments each of you has made. The three always add up to the balance. Tap for detail.</div>
+      <div class="entry-meta" style="margin-bottom:16px;">How the $${fmt(Math.abs(balance))} on the card splits between you, minus payments each of you has made. The two always add up to the balance. Tap for detail.</div>
 
       <div class="owe-row">
         <button class="owe-item owe-clickable" data-owe-detail="1" style="background:var(--derek-soft);border:1px solid rgba(59,110,224,0.28);">
           <div class="owe-amt" style="color:${p1Owing <= 0.005 ? 'var(--pos)' : 'var(--derek)'};">$${fmt(Math.abs(p1Owing))}</div>
           <div class="owe-label"><span class="data-cat-dot" style="background:var(--derek);"></span>${n1}</div>
           ${p1Owing < -0.005 ? '<div class="owe-sub">paid ahead</div>' : '<div class="owe-sub">tap for detail</div>'}
-        </button>
-        <button class="owe-item owe-clickable" data-owe-detail="joint" style="background:var(--joint-soft);border:1px solid rgba(224,166,59,0.3);">
-          <div class="owe-amt" style="color:${jointOwing <= 0.005 ? 'var(--pos)' : 'var(--joint)'};">$${fmt(Math.abs(jointOwing))}</div>
-          <div class="owe-label"><span class="data-cat-dot" style="background:var(--joint);"></span>Joint</div>
-          ${jointOwing < -0.005 ? '<div class="owe-sub">paid ahead</div>' : '<div class="owe-sub">tap for detail</div>'}
         </button>
         <button class="owe-item owe-clickable" data-owe-detail="2" style="background:var(--gillian-soft);border:1px solid rgba(212,103,196,0.28);">
           <div class="owe-amt" style="color:${p2Owing <= 0.005 ? 'var(--pos)' : 'var(--gillian)'};">$${fmt(Math.abs(p2Owing))}</div>
@@ -3016,7 +3040,6 @@ function renderAmexTab(){
       <label>Paid from</label>
       <div class="paidby-group">
         <button class="paidby-btn ${amexPayerDraft===1?'active-1':''}" data-amex-payer="1">${n1}</button>
-        <button class="paidby-btn ${amexPayerDraft==='joint'?'active-joint':''}" data-amex-payer="joint">Joint</button>
         <button class="paidby-btn ${amexPayerDraft===2?'active-2':''}" data-amex-payer="2">${n2}</button>
       </div>
       <label>Amount paid</label>
@@ -3144,13 +3167,161 @@ async function deleteAmexPayment(id){
 
 function render(){
   renderTabNav();
-  if(activeTab !== 'budget'){ appEl.classList.remove('budget-themed'); appEl.style.removeProperty('--page-accent'); }
+  appEl.classList.remove('budget-themed'); appEl.style.removeProperty('--page-accent');
   if(activeTab === 'data') renderDataTab();
-  else if(activeTab === 'budget') renderBudgetTab();
+  else if(activeTab === 'home') renderHomeTab();
   else if(activeTab === 'amex') renderAmexTab();
   else if(activeTab === 'work') renderWorkTab();
-  else if(activeTab === 'bills') renderBillsTab();
   else renderLedgerTab();
+}
+
+// The Home tab wraps two sub-tabs: Bills and Budget.
+function renderHomeTab(){
+  const subtabs = `
+    <div class="subtab-row" style="margin-bottom:16px;">
+      <button class="subtab-btn ${homeView==='bills'?'active':''}" data-home-view="bills">Bills</button>
+      <button class="subtab-btn ${homeView==='budget'?'active':''}" data-home-view="budget">Budget</button>
+    </div>
+  `;
+  if(homeView === 'budget') renderHomeBudget(subtabs);
+  else renderBillsTab(subtabs);
+  document.querySelectorAll('[data-home-view]').forEach(btn=>{
+    btn.onclick = ()=>{ homeView = btn.dataset.homeView; renderKeepScroll(); };
+  });
+}
+
+// ---------- Home budget: income → rent + utilities → savings ----------
+// Simple monthly plan. Each bill line shows its average from logged bills as a
+// reference so you know what to expect. Whatever's left after the planned bills
+// is your Savings for the month.
+function ensureHomeBudgetDraft(){
+  if(!homeBudgetDraft || homeBudgetDraft.month !== billsMonth){
+    const saved = state.homeBudgets[billsMonth];
+    const planned = {};
+    budgetBillNames().forEach(name=>{
+      if(saved && saved.planned && saved.planned[name] != null){
+        planned[name] = String(saved.planned[name]);
+      } else {
+        // default to the bill's average (rounded) if there's history, else blank
+        const avg = billAverageByName(name);
+        planned[name] = avg != null ? String(Math.round(avg)) : '';
+      }
+    });
+    homeBudgetDraft = { month: billsMonth, income: saved ? String(saved.income) : '', planned };
+  }
+}
+
+function homeBudgetPlannedTotal(){
+  return budgetBillNames().reduce((s,n)=> s + (parseFloat(homeBudgetDraft.planned[n])||0), 0);
+}
+
+function renderHomeBudget(subtabsHtml){
+  ensureHomeBudgetDraft();
+  const income = parseFloat(homeBudgetDraft.income) || 0;
+  const plannedTotal = homeBudgetPlannedTotal();
+  const savings = income - plannedTotal;
+  const names = budgetBillNames();
+
+  const billRows = names.map(name=>{
+    const bill = state.bills.find(b => b.name.toLowerCase()===name.toLowerCase());
+    const color = ACCOUNT_COLORS[(bill && bill.account)||'Wealthsimple'] || '#8A857C';
+    const avg = billAverageByName(name);
+    const val = homeBudgetDraft.planned[name] || '';
+    return `
+      <div style="margin-top:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span style="display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--text);font-weight:500;"><span class="data-cat-dot" style="background:${color};"></span>${name}</span>
+          <div style="position:relative;width:120px;">
+            <span style="position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:13px;color:var(--muted);">$</span>
+            <input type="number" min="0" step="1" data-hb-plan="${name}" value="${val}" placeholder="0" style="padding-left:22px;text-align:right;font-family:'Space Grotesk',monospace;font-weight:700;">
+          </div>
+        </div>
+        <div class="entry-meta" style="margin-top:4px;text-align:right;">
+          ${avg != null ? `avg $${fmt(avg)}/mo` : 'no history yet'}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  appEl.innerHTML = `
+    ${subtabsHtml}
+    <div class="budget-month-nav">
+      <button class="month-arrow" id="hbPrev">‹</button>
+      <span>${monthLabel(billsMonth)}</span>
+      <button class="month-arrow" id="hbNext">›</button>
+    </div>
+    <div class="month-range" style="margin-bottom:16px;">${monthRangeLabel(billsMonth)}</div>
+
+    <div class="receipt" style="text-align:center;">
+      <div class="balance-label">Savings this month</div>
+      <div class="balance-figure" id="hbSavings" style="color:${savings<0?'var(--red-owe)':'var(--pos)'};">$${fmt(Math.abs(savings))}</div>
+      <div class="balance-sub" id="hbSavingsSub">${savings<0?'over — bills exceed income':'income minus rent + utilities'}</div>
+    </div>
+
+    <div class="card">
+      <h2>Monthly income</h2>
+      <div class="entry-meta" style="margin-bottom:8px;">What's going into the account this month.</div>
+      <div style="position:relative;">
+        <span style="position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:14px;color:var(--muted);">$</span>
+        <input type="number" min="0" step="0.01" id="hbIncome" placeholder="0.00" value="${homeBudgetDraft.income}" style="padding-left:24px;">
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Rent &amp; utilities</h2>
+      <div class="entry-meta" style="margin-bottom:4px;">Plan each one. The average from your logged bills is shown as a guide.</div>
+      ${billRows || '<div class="empty">Add bills on the Bills sub-tab first.</div>'}
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:20px;padding-top:14px;border-top:1px solid var(--border);">
+        <span style="font-size:14px;color:var(--text);font-weight:600;">Total bills</span>
+        <span id="hbPlannedTotal" style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:18px;color:var(--text);">$${fmt(plannedTotal)}</span>
+      </div>
+    </div>
+
+    <div class="card" style="background:rgba(46,230,166,0.07);border-color:rgba(46,230,166,0.28);">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <div style="font-size:15px;color:var(--text);font-weight:600;">Savings</div>
+          <div class="entry-meta" style="margin-top:2px;">Income minus rent + utilities</div>
+        </div>
+        <div id="hbSavings2" style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:22px;color:${savings<0?'var(--red-owe)':'var(--pos)'};">$${fmt(Math.abs(savings))}</div>
+      </div>
+    </div>
+
+    <button class="add-btn" id="hbSaveBtn">Save budget for ${monthLabel(billsMonth)}</button>
+  `;
+
+  document.getElementById('hbPrev').onclick = ()=>{ billsMonth = shiftMonth(billsMonth, -1); homeBudgetDraft = null; renderKeepScroll(); };
+  document.getElementById('hbNext').onclick = ()=>{ billsMonth = shiftMonth(billsMonth, 1); homeBudgetDraft = null; renderKeepScroll(); };
+
+  const recalc = ()=>{
+    const inc = parseFloat(homeBudgetDraft.income) || 0;
+    const pt = homeBudgetPlannedTotal();
+    const sv = inc - pt;
+    const ptEl = document.getElementById('hbPlannedTotal'); if(ptEl) ptEl.textContent = '$'+fmt(pt);
+    [['hbSavings',true],['hbSavings2',false]].forEach(([id])=>{
+      const el = document.getElementById(id);
+      if(el){ el.textContent = '$'+fmt(Math.abs(sv)); el.style.color = sv<0?'var(--red-owe)':'var(--pos)'; }
+    });
+    const sub = document.getElementById('hbSavingsSub');
+    if(sub) sub.textContent = sv<0?'over — bills exceed income':'income minus rent + utilities';
+  };
+
+  const incEl = document.getElementById('hbIncome');
+  if(incEl) incEl.oninput = e => { homeBudgetDraft.income = e.target.value; recalc(); };
+  document.querySelectorAll('[data-hb-plan]').forEach(inp=>{
+    inp.oninput = e => { homeBudgetDraft.planned[e.target.dataset.hbPlan] = e.target.value; recalc(); };
+  });
+  document.getElementById('hbSaveBtn').onclick = saveHomeBudget;
+}
+
+async function saveHomeBudget(){
+  const income = parseFloat(homeBudgetDraft.income) || 0;
+  const planned = {};
+  budgetBillNames().forEach(name=>{ planned[name] = parseFloat(homeBudgetDraft.planned[name]) || 0; });
+  state.homeBudgets[billsMonth] = { income, planned };
+  const saved = await saveHomeBudgets();
+  if(saved) toast('Budget saved');
+  renderKeepScroll();
 }
 
 // Re-render while keeping the current scroll position — used for in-tab sub-tab / filter
@@ -3195,6 +3366,22 @@ function billAverage(bill){
 function billsMonthTotal(month){
   return state.bills.reduce((s,b)=> s + (typeof (b.amounts||{})[month] === 'number' ? b.amounts[month] : 0), 0);
 }
+// Average logged amount for a bill found by name (case-insensitive), for the
+// budget's reference figures. Returns null if that bill has no history yet.
+function billAverageByName(name){
+  const bill = state.bills.find(b => b.name.toLowerCase() === name.toLowerCase());
+  return bill ? billAverage(bill) : null;
+}
+// The bills the budget plans around: Rent + every utility-style bill, in order.
+// (Everything except ones you'd clearly not budget here — adjust the exclude list if needed.)
+function budgetBillNames(){
+  const order = ['Rent','Hydro','Water','Gas','Internet','Rogers'];
+  const names = state.bills.map(b=>b.name);
+  // keep known order first, then any other bills the user added
+  const ordered = order.filter(n => names.some(bn => bn.toLowerCase()===n.toLowerCase()));
+  const extras = names.filter(n => !order.some(o => o.toLowerCase()===n.toLowerCase()));
+  return [...ordered, ...extras];
+}
 
 // Small reference card: when each person gets paid this month, next to the bill wave.
 function buildPaydaysCard(ym){
@@ -3222,29 +3409,33 @@ function buildPaydaysCard(ym){
   `;
 }
 
-function renderBillsTab(){
-  const monthTotal = billsMonthTotal(billsMonth);
-  const anyLogged = state.bills.some(b => typeof (b.amounts||{})[billsMonth] === 'number');
+// This month's total for one account
+function accountMonthTotal(account, month){
+  return state.bills.filter(b => (b.account||'Wealthsimple') === account)
+    .reduce((s,b)=> s + (typeof (b.amounts||{})[month]==='number' ? b.amounts[month] : 0), 0);
+}
+function billPaid(bill, month){ return !!(bill.paid && bill.paid[month]); }
 
-  const billCards = state.bills.map(bill=>{
+function renderBillsTab(subtabsHtml){
+  subtabsHtml = subtabsHtml || '';
+  const monthTotal = billsMonthTotal(billsMonth);
+  const paidCount = state.bills.filter(b => billPaid(b, billsMonth)).length;
+
+  // Which accounts actually have bills, in a stable order
+  const accountsInUse = BILL_ACCOUNTS.filter(a => state.bills.some(b => (b.account||'Wealthsimple')===a));
+
+  const oneBillCard = (bill)=>{
     const logged = (bill.amounts||{})[billsMonth];
     const hasVal = typeof logged === 'number';
     const draftVal = billDrafts[bill.id] !== undefined ? billDrafts[bill.id] : (hasVal ? String(logged) : '');
     const avg = billAverage(bill);
     const nLogged = billMonthsLogged(bill).length;
+    const isPaid = billPaid(bill, billsMonth);
+    const acctColor = ACCOUNT_COLORS[bill.account||'Wealthsimple'] || '#8A857C';
 
-    // recent history: last 4 logged months, most recent first
-    const history = billMonthsLogged(bill)
-      .sort((a,b)=> b.localeCompare(a))
-      .slice(0,4)
-      .map(m=>`<span class="bill-hist-chip"><span class="bill-hist-m">${monthShortLabel(m)}</span> $${fmt0(bill.amounts[m])}</span>`)
-      .join('');
-
-    // compare this month to the average
     let vsAvg = '';
     if(hasVal && avg !== null && nLogged > 1){
       const diff = logged - avg;
-      const pct = avg > 0 ? Math.abs(diff/avg)*100 : 0;
       if(Math.abs(diff) >= 0.5){
         vsAvg = `<span class="bill-vs ${diff>0?'over':'under'}">${diff>0?'↑':'↓'} $${fmt0(Math.abs(diff))} vs avg</span>`;
       } else {
@@ -3253,10 +3444,13 @@ function renderBillsTab(){
     }
 
     return `
-      <div class="card bill-card">
+      <div class="card bill-card" style="${isPaid?'opacity:0.72;':''}">
         <div class="bill-head">
-          <div class="bill-name">${bill.name}</div>
-          ${avg !== null ? `<div class="bill-avg">avg $${fmt0(avg)}${nLogged>1?` · ${nLogged} mo`:''}</div>` : '<div class="bill-avg bill-avg-empty">no history yet</div>'}
+          <div style="display:flex;align-items:center;gap:10px;">
+            <button class="bill-check ${isPaid?'checked':''}" data-bill-paid="${bill.id}" title="${isPaid?'Mark unpaid':'Mark paid'}">${isPaid?'✓':''}</button>
+            <div class="bill-name" style="${isPaid?'text-decoration:line-through;color:var(--muted);':''}">${bill.name}</div>
+          </div>
+          ${avg !== null ? `<div class="bill-avg">avg $${fmt0(avg)}${nLogged>1?` · ${nLogged} mo`:''}</div>` : '<div class="bill-avg bill-avg-empty">no history</div>'}
         </div>
         <div class="bill-input-row">
           <span class="bill-dollar">$</span>
@@ -3264,31 +3458,49 @@ function renderBillsTab(){
           <button class="bill-save-btn" data-bill-save="${bill.id}">${hasVal ? 'Update' : 'Save'}</button>
         </div>
         ${vsAvg}
-        ${history ? `<div class="bill-history">${history}</div>` : ''}
+        <div style="display:flex;align-items:center;gap:8px;margin-top:12px;">
+          <span class="entry-meta">Account:</span>
+          <select class="bill-account-select" data-bill-account="${bill.id}" style="width:auto;padding:6px 28px 6px 10px;font-size:13px;border:1px solid ${acctColor}55;">
+            ${BILL_ACCOUNTS.map(a=>`<option ${(bill.account||'Wealthsimple')===a?'selected':''}>${a}</option>`).join('')}
+          </select>
+        </div>
         <button class="bill-remove" data-bill-remove="${bill.id}" title="Remove this bill">Remove bill</button>
       </div>
+    `;
+  };
+
+  // Group bills by account, each account a labelled section with its own total
+  const accountSections = accountsInUse.map(acct=>{
+    const bills = state.bills.filter(b => (b.account||'Wealthsimple')===acct);
+    const acctTotal = accountMonthTotal(acct, billsMonth);
+    const acctColor = ACCOUNT_COLORS[acct] || '#8A857C';
+    return `
+      <div class="section-label" style="display:flex;justify-content:space-between;align-items:center;margin-top:18px;">
+        <span><span class="data-cat-dot" style="background:${acctColor};margin-right:7px;"></span>${acct}</span>
+        <span style="font-family:'Space Grotesk',sans-serif;font-weight:700;color:${acctColor};">$${fmt(acctTotal)}</span>
+      </div>
+      ${bills.map(oneBillCard).join('')}
     `;
   }).join('');
 
   appEl.innerHTML = `
+    ${subtabsHtml}
     <div class="budget-month-nav">
       <button class="month-arrow" id="billsPrev">‹</button>
       <span>${monthLabel(billsMonth)}</span>
       <button class="month-arrow" id="billsNext">›</button>
     </div>
-    <div class="month-range" style="margin-bottom:16px;">Log each bill as it comes in</div>
+    <div class="month-range" style="margin-bottom:16px;">Check off each bill as it's paid</div>
 
     <div class="receipt" style="text-align:center;">
-      <div class="balance-label">Bills logged this month</div>
+      <div class="balance-label">Bills this month</div>
       <div class="balance-figure">$${fmt(monthTotal)}</div>
-      <div class="hero-delta neutral">${anyLogged ? `${state.bills.filter(b=>typeof (b.amounts||{})[billsMonth]==='number').length} of ${state.bills.length} bills entered` : 'Nothing entered yet'}</div>
+      <div class="hero-delta neutral">${paidCount} of ${state.bills.length} paid</div>
     </div>
 
-    ${buildPaydaysCard(billsMonth)}
+    ${accountSections}
 
-    ${billCards}
-
-    <div class="card" style="text-align:center;">
+    <div class="card" style="text-align:center;margin-top:18px;">
       <div class="entry-meta" style="margin-bottom:12px;">Track another recurring bill?</div>
       <div class="bill-add-row">
         <input type="text" id="newBillName" placeholder="e.g. Phone, Netflix, Car" maxlength="24">
@@ -3306,12 +3518,38 @@ function renderBillsTab(){
   document.querySelectorAll('[data-bill-save]').forEach(btn=>{
     btn.onclick = ()=> saveBillAmount(btn.dataset.billSave);
   });
+  document.querySelectorAll('[data-bill-paid]').forEach(btn=>{
+    btn.onclick = ()=> toggleBillPaid(btn.dataset.billPaid);
+  });
+  document.querySelectorAll('[data-bill-account]').forEach(sel=>{
+    sel.onchange = e => setBillAccount(e.target.dataset.billAccount, e.target.value);
+  });
   document.querySelectorAll('[data-bill-remove]').forEach(btn=>{
     btn.onclick = ()=> removeBill(btn.dataset.billRemove);
   });
   document.getElementById('addBillBtn').onclick = addBill;
   const newBillInput = document.getElementById('newBillName');
   newBillInput.onkeydown = e => { if(e.key === 'Enter') addBill(); };
+}
+
+async function toggleBillPaid(billId){
+  const bill = state.bills.find(b=>b.id === billId);
+  if(!bill) return;
+  if(!bill.paid) bill.paid = {};
+  if(bill.paid[billsMonth]) delete bill.paid[billsMonth];
+  else bill.paid[billsMonth] = true;
+  const saved = await saveBills();
+  if(saved) toast(bill.paid[billsMonth] ? `${bill.name} marked paid` : `${bill.name} marked unpaid`);
+  renderKeepScroll();
+}
+
+async function setBillAccount(billId, account){
+  const bill = state.bills.find(b=>b.id === billId);
+  if(!bill) return;
+  bill.account = account;
+  const saved = await saveBills();
+  if(saved) toast(`${bill.name} → ${account}`);
+  renderKeepScroll();
 }
 
 async function saveBillAmount(billId){
@@ -3338,9 +3576,9 @@ async function addBill(){
   const name = (input.value || '').trim();
   if(!name){ toast('Give the bill a name'); return; }
   if(state.bills.some(b=>b.name.toLowerCase() === name.toLowerCase())){ toast('That bill already exists'); return; }
-  state.bills.push({ id:'bill_'+Date.now(), name, amounts:{} });
+  state.bills.push({ id:'bill_'+Date.now(), name, account:'Wealthsimple', amounts:{}, paid:{} });
   const saved = await saveBills();
-  if(saved) toast(`${name} added`);
+  if(saved) toast(`${name} added — set its account below`);
   render();
 }
 
