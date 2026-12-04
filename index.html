@@ -280,6 +280,9 @@
     font-variant-numeric:tabular-nums;color:var(--text);
   }
   .balance-sub{text-align:center;font-size:13px;color:var(--muted);margin-top:8px;}
+  .reconcile-btn{margin-top:14px;background:var(--surface-2);color:var(--text);border:1.5px solid rgba(255,255,255,0.12);border-radius:var(--radius-sm);padding:9px 18px;font-family:'Inter',sans-serif;font-size:13px;font-weight:600;cursor:pointer;transition:border-color 0.15s,background 0.15s;}
+  .reconcile-btn:hover{border-color:var(--accent-1);}
+  [data-theme="light"] .reconcile-btn{border-color:rgba(0,0,0,0.12);}
   .hero-delta{font-size:13px;font-weight:600;margin-top:6px;text-align:center;}
   .hero-delta.up{color:var(--neg);} .hero-delta.down{color:var(--pos);} .hero-delta.neutral{color:var(--muted);}
 
@@ -2543,11 +2546,11 @@ function amexChargesTotal(){
 // up to the Amex balance, and they match the statement. Editing one charge only moves
 // that charge's own amount between the shares — nothing jumps unpredictably.
 function isJointCharge(e){
+  // A charge is Joint ONLY when you explicitly tag it Joint. Nothing is ever
+  // auto-assigned to Joint by category or split — shared charges stay split
+  // between the two of you.
   if(e.category === 'Work') return false;
-  if(e.paidBy === 'joint') return true;                       // explicit joint purchase
-  if(e.payerModel) return false;                              // explicit person purchase
-  // legacy fallback (entries from before the joint payer existed): shared category + shared split
-  return JOINT_CATS.includes(e.category) && !(e.splitP1 === 1 || e.splitP1 === 0);
+  return e.paidBy === 'joint';
 }
 // Dollar share of a charge for a given bucket: 1 (Derek), 2 (Gillian), or 'joint'.
 function chargeShare(e, who){
@@ -2913,6 +2916,7 @@ function renderAmexTab(){
       <div class="balance-label">Amex Standing Balance</div>
       <div class="balance-figure" style="color:${paidOff ? 'var(--accent-2)' : 'var(--red-owe)'};">$${fmt(Math.abs(balance))}</div>
       <div class="balance-sub">${paidOff ? "You're paid off" : 'total charges minus payments'}</div>
+      <button class="reconcile-btn" id="reconcileBtn">Match to Amex</button>
     </div>
 
     ${statementSummaryHtml}
@@ -3010,6 +3014,8 @@ function renderAmexTab(){
     btn.onclick = ()=>{ amexHistoryView = btn.dataset.amexView; renderKeepScroll(); };
   });
   document.getElementById('amexPayBtn').onclick = addAmexPayment;
+  const recBtn = document.getElementById('reconcileBtn');
+  if(recBtn) recBtn.onclick = reconcileToAmex;
   document.querySelectorAll('[data-amex-del]').forEach(btn=>{
     btn.onclick = ()=> deleteAmexPayment(btn.dataset.amexDel);
   });
@@ -3065,6 +3071,44 @@ async function deleteAmexPayment(id){
   const saved = await saveAmexPayments();
   if(!saved && removed){ state.amexPayments.push(removed); render(); return; }
   toast('Payment removed');
+  render();
+}
+
+// Match-to-Amex: enter the real balance from the Amex app, and the ledger snaps to it
+// with ONE hidden adjustment entry. Running it again replaces that same entry, so the
+// adjustments never stack and the balance can never drift from Amex.
+const RECONCILE_ID = 'e_amex_reconcile';
+async function reconcileToAmex(){
+  const input = prompt('Open your Amex app and type the Current Balance it shows.\n\nThe ledger will match it exactly. Run this any time the two drift apart (easiest right after your statement closes).', '');
+  if(input === null) return;
+  const target = parseFloat(String(input).replace(/[^0-9.]/g,''));
+  if(isNaN(target) || target < 0){ toast('Enter the Amex balance'); return; }
+
+  // Remove any previous reconcile adjustment so they never pile up
+  const prev = state.expenses.find(e => e.id === RECONCILE_ID);
+  const withoutAdj = state.expenses.filter(e => e.id !== RECONCILE_ID);
+  const baseCharges = withoutAdj.filter(e => (e.card||'').toLowerCase()==='amex')
+    .reduce((s,e)=> s + e.amount, 0);
+  const diff = +(target - (baseCharges - amexPaymentsTotal())).toFixed(2);
+
+  state.expenses = withoutAdj;
+  if(Math.abs(diff) >= 0.01){
+    state.expenses.push({
+      id: RECONCILE_ID,
+      desc: 'Amex reconcile adjustment',
+      amount: diff,
+      category: 'Other',
+      card: 'Amex',
+      paidBy: 1,
+      splitP1: 0.5,          // split evenly so neither person is unfairly loaded
+      date: new Date().toISOString().slice(0,10),
+      payerModel: true,
+      isAdjustment: true
+    });
+  }
+  const saved = await saveExpenses();
+  if(!saved){ toast("Couldn't save — try again"); return; }
+  toast(Math.abs(diff) < 0.01 ? 'Already matches Amex' : 'Matched to Amex');
   render();
 }
 
