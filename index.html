@@ -2883,10 +2883,13 @@ function renderAmexTab(){
 
   // Statements list — each period with its total, paid, and a reconcile check vs the real Amex bill
   const stmtChecks = getStmtChecks();
+  const stmtDues = getStmtDues();
   const statementsListHtml = allStatements.length ? allStatements.map(s=>{
     const closed = isStatementClosed(s.key);
     const paid = applied[s.key] || 0;
-    const remaining = s.total - paid;
+    // If you've entered Amex's real Balance Due, that's the amount left. Otherwise
+    // fall back to the app's own charges-minus-payments math.
+    const remaining = (stmtDues[s.key] != null) ? Math.max(0, parseFloat(stmtDues[s.key])) : (s.total - paid);
     const isCurrent = s.key === curKey;
     const statusColor = isCurrent ? 'var(--accent-2)' : (remaining <= 0.005 ? 'var(--accent-2)' : 'var(--red-owe)');
     const statusText = isCurrent ? 'Open' : (remaining <= 0.005 ? 'Paid' : `$${fmt(remaining)} left`);
