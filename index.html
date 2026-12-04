@@ -646,6 +646,8 @@ let state = {
   personalBudgets: { 1: {months:{}}, 2: {months:{}} },
   // per person: months = { "YYYY-MM": { income: number, dollars: {cat: amt} } }
   bills: [], // [{ id, name, amounts: { "YYYY-MM": number } }] — recurring bills tracked month to month
+  stmtChecks: {}, // { "YYYY-MM": realPurchasesTotal } — verified charge totals from Amex statements
+  stmtDues: {},   // { "YYYY-MM": realBalanceDue }   — verified Balance Due from Amex statements
 };
 let draft = { desc:"", amount:"", category:"Groceries", card:"Amex", paidBy:1, split:"50/50", customP1:50, exactP1:"", date:new Date().toISOString().slice(0,10), isReturn:false };
 let searchText = "";
@@ -663,13 +665,31 @@ let amexPayerDraft = 'joint'; // who/what the current Amex payment is from: 'joi
 let amexHistoryView = 'charges'; // 'charges' | 'payments' — which list is shown in the Amex tab
 // Reconcile guard: the real "Plus Purchases" figure from each Amex statement, keyed by
 // statement close-month ("YYYY-MM"). Lets the app flag when logged charges don't match.
-function getStmtChecks(){ try{ return JSON.parse(localStorage.getItem('dgledger_stmt_checks')||'{}'); }catch(e){ return {}; } }
-function setStmtCheck(key, val){ const c=getStmtChecks(); if(val==null||val==='') delete c[key]; else c[key]=val; try{ localStorage.setItem('dgledger_stmt_checks', JSON.stringify(c)); }catch(e){} }
+// Verified statement data lives in the shared database (state.stmtChecks / state.stmtDues)
+// so it syncs across Derek's and Gillian's phones, like everything else.
+function getStmtChecks(){ return state.stmtChecks || {}; }
+function setStmtCheck(key, val){
+  if(!state.stmtChecks) state.stmtChecks = {};
+  if(val==null||val==='') delete state.stmtChecks[key]; else state.stmtChecks[key]=val;
+  saveStmtChecks();
+}
 // Real "Balance Due" from the Amex app for a closed statement, keyed by close-month.
 // When set, the app trusts THIS as the amount owed on that statement instead of its
 // own date-based math — so "Due now" matches Amex exactly.
-function getStmtDues(){ try{ return JSON.parse(localStorage.getItem('dgledger_stmt_dues')||'{}'); }catch(e){ return {}; } }
-function setStmtDue(key, val){ const c=getStmtDues(); if(val==null||val==='') delete c[key]; else c[key]=val; try{ localStorage.setItem('dgledger_stmt_dues', JSON.stringify(c)); }catch(e){} }
+function getStmtDues(){ return state.stmtDues || {}; }
+function setStmtDue(key, val){
+  if(!state.stmtDues) state.stmtDues = {};
+  if(val==null||val==='') delete state.stmtDues[key]; else state.stmtDues[key]=val;
+  saveStmtDues();
+}
+async function saveStmtChecks(){
+  try{ await dbSet('stmtChecks', JSON.stringify(state.stmtChecks)); return true; }
+  catch(e){ console.error('Failed to save statement checks', e); toast('Could not save — check the database connection', 'warn', 5000); return false; }
+}
+async function saveStmtDues(){
+  try{ await dbSet('stmtDues', JSON.stringify(state.stmtDues)); return true; }
+  catch(e){ console.error('Failed to save statement dues', e); toast('Could not save — check the database connection', 'warn', 5000); return false; }
+}
 let paycheckSplitP1 = 50; // % of the monthly budget person 1 covers (paycheck planner)
 let budgetEditMode = false; // true when re-opening the setup form for an already-saved month
 let budgetSetupStep = 1; // wizard progress: 1=income, 2=paycheck, 3=fixed, 4=allocate
@@ -764,6 +784,29 @@ async function loadState(){
     const bl = await dbGet('bills');
     if(bl) state.bills = JSON.parse(bl);
   }catch(e){ console.error('Failed to load bills', e); dbConnectionFailed = true; }
+  // Verified statement data (syncs across devices)
+  try{
+    const sc = await dbGet('stmtChecks');
+    if(sc) state.stmtChecks = JSON.parse(sc);
+  }catch(e){ console.error('Failed to load statement checks', e); dbConnectionFailed = true; }
+  try{
+    const sd = await dbGet('stmtDues');
+    if(sd) state.stmtDues = JSON.parse(sd);
+  }catch(e){ console.error('Failed to load statement dues', e); dbConnectionFailed = true; }
+  // One-time migration: pull any verifications saved on THIS device (old localStorage)
+  // into the shared database so they sync, then stop relying on localStorage.
+  if(!dbConnectionFailed){
+    try{
+      const oldChecks = JSON.parse(localStorage.getItem('dgledger_stmt_checks')||'{}');
+      const oldDues = JSON.parse(localStorage.getItem('dgledger_stmt_dues')||'{}');
+      let migrated = false;
+      for(const k in oldChecks){ if(state.stmtChecks[k] == null){ state.stmtChecks[k] = oldChecks[k]; migrated = true; } }
+      for(const k in oldDues){ if(state.stmtDues[k] == null){ state.stmtDues[k] = oldDues[k]; migrated = true; } }
+      if(migrated){ await saveStmtChecks(); await saveStmtDues(); }
+      localStorage.removeItem('dgledger_stmt_checks');
+      localStorage.removeItem('dgledger_stmt_dues');
+    }catch(e){ /* migration is best-effort */ }
+  }
   // First run: seed the common recurring bills so there's something to fill in
   if(!dbConnectionFailed && (!state.bills || state.bills.length === 0)){
     state.bills = ['Internet','Hydro','Water','Gas','Insurance'].map((name,i)=>({ id:'bill_'+Date.now()+'_'+i, name, amounts:{} }));
