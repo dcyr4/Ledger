@@ -890,6 +890,7 @@ async function saveHomeBudgets(){
   catch(e){ console.error('Failed to save home budgets', e); toast('Could not save — check the database connection', 'warn', 5000); return false; }
 }
 
+
 // ---------- Session persistence ----------
 // Keeps you signed in across refreshes and browser restarts, but expires after
 // SESSION_DAYS so a lost/borrowed device doesn't stay logged in indefinitely.
@@ -1182,16 +1183,7 @@ function renderLedgerTab(){
     }
   };
   document.getElementById('categorySelect').onchange = e => {
-    const cat = e.target.value;
-    draft.category = cat;
-    // If this category has a preset (Rent, Hydro, etc.), fill in the rest like the old buttons did
-    const preset = PRESETS.find(p => p.category === cat);
-    if(preset){
-      if(!draft.desc) draft.desc = preset.desc;
-      if(!draft.amount || parseFloat(draft.amount) === 0) draft.amount = String(preset.amount);
-      draft.split = preset.split;
-      if(preset.card) draft.card = preset.card;
-    }
+    draft.category = e.target.value;
     render();
   };
   document.getElementById('searchInput').oninput = e => {
